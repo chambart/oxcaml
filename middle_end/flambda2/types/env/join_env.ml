@@ -686,6 +686,11 @@ module Bindings_in_target_env : sig
 
   val fold_existential_variables :
     (Variable_in_target_env.t -> K.t -> 'a -> 'a) -> t -> 'a -> 'a
+
+  val has_existential_for_these_simples :
+    t -> Simples_in_joined_envs.t -> Variable_in_target_env.t option
+
+  val is_imported_variable : t -> Variable_in_one_joined_env.t -> bool
 end = struct
   type t =
     { source_env : Source_env.t;
@@ -765,6 +770,9 @@ end = struct
     (* CR bclement: iterate in order consistent with the recorded binding
        times. *)
     Variable_in_target_env.Map.fold f t.existential_variables acc
+
+  let is_imported_variable t var =
+    Variable_in_one_joined_env.Map.mem var t.imported_variables
 end
 
 module Joined_envs : sig
@@ -1672,11 +1680,76 @@ let n_way_join_round ~(n_way_join_type : n_way_join_type) ~meet_expanded_head t
 
 (** {2:n-way-join Cut and n-way join} *)
 
-let n_way_join_projections t equal_projection projections_to_join =
-  (* Recall that being a projection (symbol or param) is a property of the
-     *variable* itself, not of the canonicals -- so we can only propagate a
-     projection when the same projection is associated with the same variable in
-     all joined environments. *)
+let n_way_join_param_projections t
+    (projections_to_join :
+      Param_projection.t Variable_in_one_joined_env.Map.t Index.Map.t) =
+  let joined_projections =
+    Index.Map.fold
+      (fun index projections
+           (acc : Simples_in_joined_envs.t Param_projection.Map.t) ->
+        let typing_env = Joined_envs.get_nth_joined_env t.joined_envs index in
+        Variable_in_one_joined_env.Map.fold
+          (fun var projection acc ->
+            let simple = Simple.var (var :> Variable.t) in
+            let canonical =
+              TE.get_canonical_simple_ignoring_name_mode typing_env simple
+            in
+            (* CR pchambart: this should probably be a canonical, just
+               checking... *)
+            assert (Simple.equal canonical simple);
+            match Param_projection.Map.find_opt projection acc with
+            | None ->
+              Param_projection.Map.add projection
+                (Index.Map.singleton index
+                   (Simple_in_one_joined_env.create canonical))
+                acc
+            | Some map ->
+              Param_projection.Map.add projection
+                (Index.Map.add index
+                   (Simple_in_one_joined_env.create canonical)
+                   map)
+                acc)
+          projections acc)
+      projections_to_join Param_projection.Map.empty
+  in
+  let all_indices = Joined_envs.keys t.joined_envs in
+  Param_projection.Map.fold
+    (fun projection simples acc ->
+      if not (Index.Set.subset all_indices (Index.Map.keys simples))
+      then acc
+      else
+        let[@local] add_simple simple =
+          Simple.pattern_match'
+            ~const:(fun _ -> acc)
+            ~symbol:(fun _ ~coercion:_ -> acc)
+            ~var:(fun var ~coercion:_ ->
+              Variable.Map.update var
+                (function
+                  | None -> Some projection
+                  | Some p -> Some (Param_projection.union p projection))
+                acc)
+            simple
+        in
+        match n_way_join_canonical_simples t simples with
+        | Canonical_in_source_env simple -> add_simple (simple :> Simple.t)
+        | Import_from_all_joined_envs (var, _coercion) ->
+          if Bindings_in_target_env.is_imported_variable t.bindings var
+          then add_simple (Simple.var (var :> Variable.t))
+          else acc
+        | Existential_for_these_canonicals canonicals -> (
+          match
+            Bindings_in_target_env.has_existential_for_these_simples t.bindings
+              canonicals
+          with
+          | None -> acc
+          | Some var -> add_simple (Simple.var (var :> Variable.t))))
+    joined_projections Variable.Map.empty
+
+let n_way_join_symbol_projections t projections_to_join =
+  (* Recall that being a projection symbol is a property of the *variable*
+     itself, not of the canonicals -- so we can only propagate a projection when
+     the same projection is associated with the same variable in all joined
+     environments. *)
   let joined_projections =
     Index.Map.fold
       (fun index projections acc ->
@@ -1709,7 +1782,7 @@ let n_way_join_projections t equal_projection projections_to_join =
         | _, unique_projection
           when Index.Map.for_all
                  (fun _ projection ->
-                   equal_projection projection unique_projection)
+                   Symbol_projection.equal projection unique_projection)
                  joined_projections ->
           Variable_in_target_env.Map.add
             (Variable_in_target_env.from_source_env var)
@@ -1726,12 +1799,6 @@ let n_way_join_projections t equal_projection projections_to_join =
              [symbol_projections] in this case as it is harmless. *)
           projections)
     joined_projections Variable_in_target_env.Map.empty
-
-let n_way_join_symbol_projections t symbol_projections_to_join =
-  n_way_join_projections t Symbol_projection.equal symbol_projections_to_join
-
-let n_way_join_param_projections t param_projections_to_join =
-  n_way_join_projections t Param_projection.equal param_projections_to_join
 
 let cut_for_join typing_env ~cut_after =
   let level = TE.cut typing_env ~cut_after in
@@ -1798,7 +1865,8 @@ let alias_equations_for_existential kind ~canonical_element ~demoted_aliases
   ty, equations
 
 let define_or_eliminate_variables_and_add_equations ~meet_expanded_head env
-    source_env inverse_relations =
+    source_env inverse_relations
+    (joined_param_projections : Param_projection.t Variable.Map.t) =
   let target_env =
     Bindings_in_target_env.fold_imported_variables
       (fun var kind target_env ->
@@ -1827,6 +1895,7 @@ let define_or_eliminate_variables_and_add_equations ~meet_expanded_head env
   in
   let unique_occurence_is_in_equations var =
     (not (Name.Set.mem (Name.var var) names_in_inverse_relations))
+    && (not (Variable.Map.mem var joined_param_projections))
     &&
     match Name_occurrences.count_variable free_vars_in_equations var with
     | Zero | One -> true
@@ -1981,9 +2050,12 @@ let cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
       n_way_join_loop ~depth:0 env inverse_relations
         (new_definitions_of_existentials env ~since:empty_env)
     in
+    let joined_param_projections =
+      n_way_join_param_projections env param_projections_to_join
+    in
     let target_env, definitions =
       define_or_eliminate_variables_and_add_equations ~meet_expanded_head env
-        source_env inverse_relations
+        source_env inverse_relations joined_param_projections
     in
     let target_env =
       Variable_in_target_env.Map.fold
@@ -1995,13 +2067,10 @@ let cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
         target_env
     in
     let target_env =
-      Variable_in_target_env.Map.fold
+      Variable.Map.fold
         (fun var param_projection target_env ->
-          ME.add_param_projection target_env
-            (Name.var (var :> Variable.t))
-            param_projection)
-        (n_way_join_param_projections env param_projections_to_join)
-        target_env
+          ME.add_param_projection target_env (Name.var var) param_projection)
+        joined_param_projections target_env
     in
     target_env, definitions
   with Misc.Fatal_error ->
