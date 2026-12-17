@@ -57,6 +57,8 @@ type t =
 
 module Key : Container_types.S with type t = projection_key
 
+include Container_types.S with type t := t
+
 val compare_projection : projection -> projection -> int
 
 val union : t -> t -> t
@@ -71,14 +73,9 @@ val untag : t -> t
 
 val is_int : t -> t
 
-val block_load : Tag.t Or_unknown.t -> Target_ocaml_int.t -> Flambda_kind.t -> t -> t
-
-val equal : t -> t -> bool
-
-val compare : t -> t -> int
+val block_load :
+  Tag.t Or_unknown.t -> Target_ocaml_int.t -> Flambda_kind.t -> t -> t
 
 val print_projection : Format.formatter -> projection -> unit
-
-val print : Format.formatter -> t -> unit
 
 include Contains_ids.S with type t := t

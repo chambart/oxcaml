@@ -104,7 +104,11 @@ module Key = struct
       | Untag -> Hashtbl.hash 1
       | Is_int -> Hashtbl.hash 2
       | Block_load { field; tag; kind } ->
-        Hashtbl.hash (0, (Target_ocaml_int.hash field, Or_unknown.hash Tag.hash tag, Flambda_kind.hash kind))
+        Hashtbl.hash
+          ( 0,
+            ( Target_ocaml_int.hash field,
+              Or_unknown.hash Tag.hash tag,
+              Flambda_kind.hash kind ) )
 
     let[@ocamlformat "disable"] print ppf = function
       | Get_tag -> Format.fprintf ppf "Get_tag"
@@ -129,12 +133,36 @@ let rec compare_projection p1 p2 =
   | Projection (k1, p1), Projection (k2, p2) -> (
     match Key.compare k1 k2 with 0 -> compare_projection p1 p2 | c -> c)
 
-let compare t1 t2 =
-  match compare_source t1.source t2.source with
-  | 0 -> compare_projection t1.projection t2.projection
-  | c -> c
+let[@ocamlformat "disable"] print_source ppf = function
+  | Param i -> Format.fprintf ppf "(Param %d)" i
+  | My_closure -> Format.fprintf ppf "My_closure"
 
-let equal t1 t2 = compare t1 t2 = 0
+let[@ocamlformat "disable"] rec print_projection0 source ppf = function
+  | Identity -> source ppf
+  | Projection (key, p) ->
+      Format.fprintf ppf "(%a %a)" Key.print key
+        (print_projection0 source) p
+
+let print_projection ppf projection =
+  print_projection0 (fun ppf -> Format.fprintf ppf "Identity") ppf projection
+
+include Container_types.Make (struct
+  type nonrec t = t
+
+  let compare t1 t2 =
+    match compare_source t1.source t2.source with
+    | 0 -> compare_projection t1.projection t2.projection
+    | c -> c
+
+  let equal t1 t2 = compare t1 t2 = 0
+
+  let hash _ =
+    (* TODO *)
+    assert false
+
+  let print ppf t =
+    print_projection0 (fun ppf -> print_source ppf t.source) ppf t.projection
+end)
 
 let union _t1 t2 =
   (* Current projections can't represent multiple projections. This might
@@ -143,21 +171,5 @@ let union _t1 t2 =
      the join of two projections are either the projections when they are equal
      or top (no projections) *)
   t2
-
-let[@ocamlformat "disable"] print_source ppf = function
-  | Param i -> Format.fprintf ppf "(Param %d)" i
-  | My_closure -> Format.fprintf ppf "My_closure"
-
-let[@ocamlformat "disable"] rec print_projection source ppf = function
-  | Identity -> source ppf
-  | Projection (key, p) ->
-      Format.fprintf ppf "(%a %a)" Key.print key
-        (print_projection source) p
-
-let print ppf t =
-  print_projection (fun ppf -> print_source ppf t.source) ppf t.projection
-
-let print_projection ppf projection =
-  print_projection (fun ppf -> Format.fprintf ppf "Identity") ppf projection
 
 let ids_for_export (_ : t) = Ids_for_export.empty

@@ -1058,18 +1058,17 @@ let simplify_immutable_block_load access_kind ~field ~min_name_mode dacc
   in
   SPR.map_dacc result (fun dacc ->
       let dacc =
-        DA.compose_param_projection dacc ~result_var arg
-          (fun projection ->
-             let tag : Tag.t Or_unknown.t =
-               let tenv = DA.typing_env dacc in
-               match T.prove_get_tag tenv arg_ty with
-               | Unknown -> Unknown
-               | Proved set ->
-                   match Tag.Set.get_singleton set with
-                   | None -> Unknown
-                   | Some t -> Known t
-             in
-             Param_projection.block_load tag field (KS.kind kind) projection)
+        DA.compose_param_projection dacc ~result_var arg (fun projection ->
+            let tag : Tag.t Or_unknown.t =
+              let tenv = DA.typing_env dacc in
+              match T.prove_get_tag tenv arg_ty with
+              | Unknown -> Unknown
+              | Proved set -> (
+                match Tag.Set.get_singleton set with
+                | None -> Unknown
+                | Some t -> Known t)
+            in
+            Param_projection.block_load tag field (KS.kind kind) projection)
       in
       let block_shape : Flambda_kind.Block_shape.t =
         match (access_kind : P.Block_access_kind.t) with
