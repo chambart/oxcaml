@@ -43,6 +43,16 @@ val find_symbol_projection : t -> Variable.t -> Symbol_projection.t option
 
 val symbol_projections : t -> Symbol_projection.t Variable.Map.t
 
+(** Invariant: the param projections of the cached level are only attached to
+    variables that are canonical (ignoring name mode). *)
+val add_param_projection : t -> Variable.t -> Param_projection.t -> t
+
+val find_param_projection : t -> Variable.t -> Param_projection.t option
+
+val remove_param_projection : t -> Variable.t -> t
+
+val clear_param_projections : t -> t
+
 val clean_for_export :
   t ->
   reachable_names:Name_occurrences.t ->

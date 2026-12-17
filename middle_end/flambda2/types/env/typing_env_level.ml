@@ -21,7 +21,8 @@ type t =
   { defined_vars : K.t Variable.Map.t;
     binding_times : Variable.Set.t Binding_time.Map.t;
     equations : TG.t Name.Map.t;
-    symbol_projections : Symbol_projection.t Variable.Map.t
+    symbol_projections : Symbol_projection.t Variable.Map.t;
+    param_projections : Param_projection.t Variable.Map.t
   }
 
 let defined_variables t = Variable.Map.keys t.defined_vars
@@ -59,7 +60,7 @@ let print_symbol_projections ppf symbol_projections =
 
 let [@ocamlformat "disable"] print ppf
       { defined_vars; binding_times = _; equations;
-        symbol_projections } =
+        symbol_projections; param_projections } =
   (* CR mshinwell: Print [defined_vars] when not called from
      [Typing_env.print] *)
   Format.fprintf ppf "@[<hov 1>(";
@@ -72,9 +73,13 @@ let [@ocamlformat "disable"] print ppf
       "@[<hov 1>(symbol_projections@ @[<hov 1>%a@])@]@ "
       print_symbol_projections symbol_projections ;
   Format.fprintf ppf
-    "@[<hov 1>(equations@ @[<v 1>%a@])@])"
+    "@[<hov 1>(equations@ @[<v 1>%a@])@]"
     print_equations equations;
-  Format.fprintf ppf ")@]"
+  if not (Variable.Map.is_empty param_projections) then
+    Format.fprintf ppf "@ @[<hov 1>(param_projection@ %a)@]"
+      (Variable.Map.print Param_projection.print)
+      param_projections;
+  Format.fprintf ppf "))@]"
 
 let fold_on_defined_vars f t init =
   Binding_time.Map.fold
@@ -90,16 +95,25 @@ let empty =
   { defined_vars = Variable.Map.empty;
     binding_times = Binding_time.Map.empty;
     equations = Name.Map.empty;
-    symbol_projections = Variable.Map.empty
+    symbol_projections = Variable.Map.empty;
+    param_projections = Variable.Map.empty
   }
 
-let is_empty { defined_vars; binding_times; equations; symbol_projections } =
+let is_empty
+    { defined_vars;
+      binding_times;
+      equations;
+      symbol_projections;
+      param_projections
+    } =
   Variable.Map.is_empty defined_vars
   && Binding_time.Map.is_empty binding_times
   && Name.Map.is_empty equations
   && Variable.Map.is_empty symbol_projections
+  && Variable.Map.is_empty param_projections
 
-let create ~defined_vars ~binding_times ~equations ~symbol_projections =
+let create ~defined_vars ~binding_times ~equations ~symbol_projections
+    ~param_projections =
   (if Flambda_features.check_invariants ()
    then
      let all_defined_vars = Variable.Map.keys defined_vars in
@@ -111,7 +125,12 @@ let create ~defined_vars ~binding_times ~equations ~symbol_projections =
        Misc.fatal_error
          "[defined_vars] and [binding_times] disagree on the set of variables \
           involved");
-  { defined_vars; binding_times; equations; symbol_projections }
+  { defined_vars;
+    binding_times;
+    equations;
+    symbol_projections;
+    param_projections
+  }
 
 let equations t = t.equations
 
@@ -120,6 +139,12 @@ let symbol_projections t = t.symbol_projections
 let add_symbol_projection t var proj =
   let symbol_projections = Variable.Map.add var proj t.symbol_projections in
   { t with symbol_projections }
+
+let param_projections t = t.param_projections
+
+let add_param_projection t var proj =
+  let param_projections = Variable.Map.add var proj t.param_projections in
+  { t with param_projections }
 
 let add_definition t var kind binding_time =
   if Flambda_features.check_invariants () && Variable.Map.mem var t.defined_vars
@@ -175,24 +200,48 @@ let concat ~earlier:(t1 : t) ~later:(t2 : t) =
   let symbol_projections =
     Variable.Map.union_right_biased t1.symbol_projections t2.symbol_projections
   in
-  { defined_vars; binding_times; equations; symbol_projections }
+  let param_projections =
+    Variable.Map.union_total_shared
+      (fun _ p1 p2 -> Param_projection.union p1 p2)
+      t1.param_projections t2.param_projections
+  in
+  { defined_vars;
+    binding_times;
+    equations;
+    symbol_projections;
+    param_projections
+  }
 
-let ids_for_export t =
-  let variables = Variable.Map.keys t.defined_vars in
+let ids_for_export
+    { defined_vars;
+      binding_times = _;
+      equations;
+      symbol_projections;
+      param_projections
+    } =
+  let variables = Variable.Map.keys defined_vars in
   Ids_for_export.union_list
     [ Ids_for_export.create ~variables ();
-      Ids_for_export.ids_for_export_name_map TG.ids_for_export t.equations;
+      Ids_for_export.ids_for_export_name_map TG.ids_for_export equations;
       Ids_for_export.ids_for_export_variable_map
-        Symbol_projection.ids_for_export t.symbol_projections ]
+        Symbol_projection.ids_for_export symbol_projections;
+      Ids_for_export.ids_for_export_variable_map Param_projection.ids_for_export
+        param_projections ]
 
 let as_extension_without_bindings
-    ({ defined_vars; binding_times; equations; symbol_projections } as t) =
+    ({ defined_vars;
+       binding_times;
+       equations;
+       symbol_projections;
+       param_projections = _
+     } as t) =
   if Flambda_features.check_light_invariants ()
   then
     if
       Variable.Map.is_empty defined_vars
       && Binding_time.Map.is_empty binding_times
       && Variable.Map.is_empty symbol_projections
+      (* CR pchambart: Should param_projections be also checked here ? *)
     then ()
     else
       Misc.fatal_errorf

@@ -58,6 +58,8 @@ module Key : Container_types.S with type t = projection_key
 
 val compare_projection : projection -> projection -> int
 
+val union : t -> t -> t
+
 val param : int -> t
 
 val my_closure : t
@@ -77,3 +79,5 @@ val compare : t -> t -> int
 val print_projection : Format.formatter -> projection -> unit
 
 val print : Format.formatter -> t -> unit
+
+include Contains_ids.S with type t := t

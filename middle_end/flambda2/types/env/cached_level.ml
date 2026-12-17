@@ -18,7 +18,8 @@ type t =
   { names_to_types :
       (Type_grammar.t * Binding_time.With_name_mode.t) Name.Map.t;
     aliases : Aliases.t;
-    symbol_projections : Symbol_projection.t Variable.Map.t
+    symbol_projections : Symbol_projection.t Variable.Map.t;
+    param_projections : Param_projection.t Variable.Map.t
   }
 
 let print_kind_and_mode ~min_binding_time ppf (ty, binding_time_and_mode) =
@@ -40,7 +41,8 @@ let print_name_modes ~restrict_to ~min_binding_time ppf t =
 let empty =
   { names_to_types = Name.Map.empty;
     aliases = Aliases.empty;
-    symbol_projections = Variable.Map.empty
+    symbol_projections = Variable.Map.empty;
+    param_projections = Variable.Map.empty
   }
 
 let names_to_types t = t.names_to_types
@@ -58,7 +60,8 @@ let add_or_replace_binding t (name : Name.t) ty binding_time name_mode =
   in
   { names_to_types;
     aliases = t.aliases;
-    symbol_projections = t.symbol_projections
+    symbol_projections = t.symbol_projections;
+    param_projections = t.param_projections
   }
 
 let replace_variable_binding t var ty =
@@ -69,7 +72,8 @@ let replace_variable_binding t var ty =
   in
   { names_to_types;
     aliases = t.aliases;
-    symbol_projections = t.symbol_projections
+    symbol_projections = t.symbol_projections;
+    param_projections = t.param_projections
   }
 
 let with_aliases t ~aliases = { t with aliases }
@@ -82,6 +86,22 @@ let find_symbol_projection t var =
   match Variable.Map.find_or_null var t.symbol_projections with
   | Null -> None
   | This proj -> Some proj
+
+let add_param_projection t var proj =
+  let param_projections = Variable.Map.add var proj t.param_projections in
+  { t with param_projections }
+
+let find_param_projection t var =
+  match Variable.Map.find_or_null var t.param_projections with
+  | Null -> None
+  | This proj -> Some proj
+
+let remove_param_projection t var =
+  let param_projections = Variable.Map.remove var t.param_projections in
+  { t with param_projections }
+
+let clear_param_projections t =
+  { t with param_projections = Variable.Map.empty }
 
 let clean_for_export t ~reachable_names =
   (* Names coming from other compilation units or unreachable are removed *)
@@ -112,7 +132,8 @@ let canonicalise t simple =
         coercion)
 
 let remove_unused_value_slots_and_shortcut_aliases
-    ({ names_to_types; aliases; symbol_projections } as t) ~used_value_slots =
+    ({ names_to_types; aliases; symbol_projections; param_projections } as t)
+    ~used_value_slots =
   let canonicalise = canonicalise t in
   let names_to_types =
     Name.Map.map_sharing
@@ -124,4 +145,4 @@ let remove_unused_value_slots_and_shortcut_aliases
         if ty == ty' then info else ty', binding_time_and_mode)
       names_to_types
   in
-  { names_to_types; aliases; symbol_projections }
+  { names_to_types; aliases; symbol_projections; param_projections }

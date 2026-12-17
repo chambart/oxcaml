@@ -235,7 +235,18 @@ let construct_joined_level envs_with_levels ~env_at_fork ~allowed ~joined_types
           symbol_projections projs_this_level)
       Variable.Map.empty envs_with_levels
   in
+  let param_projections =
+    List.fold_left (fun param_projections (_env_at_use, _id, _use_kind, t) ->
+        Variable.Map.union_shared (fun var p1 p2 ->
+            if Name_occurrences.mem_var allowed var then
+              Some (Param_projection.union p1 p2)
+            else None)
+          (TEL.param_projections t)
+          param_projections)
+      Variable.Map.empty envs_with_levels
+  in
   TEL.create ~defined_vars ~binding_times ~equations ~symbol_projections
+    ~param_projections
 
 let check_join_inputs ~env_at_fork _envs_with_levels ~params
     ~extra_lifted_consts_in_use_envs =

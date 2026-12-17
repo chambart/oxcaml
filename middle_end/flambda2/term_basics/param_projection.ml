@@ -127,6 +127,14 @@ let compare t1 t2 =
 
 let equal t1 t2 = compare t1 t2 = 0
 
+let union _t1 t2 =
+  (* Current projections can't represent multiple projections. This might
+     change, but right now we can keep either. If this changes, the n_way_join
+     for param projections will have to be updated: it currently assumes that
+     the join of two projections are either the projections when they are equal
+     or top (no projections) *)
+  t2
+
 let[@ocamlformat "disable"] print_source ppf = function
   | Param i -> Format.fprintf ppf "(Param %d)" i
   | My_closure -> Format.fprintf ppf "My_closure"
@@ -142,3 +150,5 @@ let print ppf t =
 
 let print_projection ppf projection =
   print_projection (fun ppf -> Format.fprintf ppf "Identity") ppf projection
+
+let ids_for_export (_ : t) = Ids_for_export.empty

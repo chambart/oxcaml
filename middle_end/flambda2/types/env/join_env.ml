@@ -1672,49 +1672,48 @@ let n_way_join_round ~(n_way_join_type : n_way_join_type) ~meet_expanded_head t
 
 (** {2:n-way-join Cut and n-way join} *)
 
-let n_way_join_symbol_projections t symbol_projections_to_join =
-  (* Recall that being a symbol projection is a property of the *variable*
-     itself, not of the canonicals -- so we can only propagate a symbol
-     projection when the same symbol projection is associated with the same
-     variable in all joined environments. *)
+let n_way_join_projections t equal_projection projections_to_join =
+  (* Recall that being a projection (symbol or param) is a property of the
+     *variable* itself, not of the canonicals -- so we can only propagate a
+     projection when the same projection is associated with the same variable in
+     all joined environments. *)
   let joined_projections =
     Index.Map.fold
-      (fun index symbol_projections acc ->
+      (fun index projections acc ->
         Variable_in_one_joined_env.Map.fold
-          (fun var symbol_projection symbol_projections_to_join ->
+          (fun var projection projections_to_join ->
             match
               Source_env.exists_at_name_mode ~min_name_mode:Name_mode.normal
                 (Bindings_in_target_env.source_env t.bindings)
                 (var :> Variable.t)
             with
-            | None -> symbol_projections_to_join
+            | None -> projections_to_join
             | Some var ->
               Variable_in_source_env.Map.update var
                 (fun joined_projections ->
                   let joined_projections =
                     Option.value joined_projections ~default:Index.Map.empty
                   in
-                  Some
-                    (Index.Map.add index symbol_projection joined_projections))
-                symbol_projections_to_join)
-          symbol_projections acc)
-      symbol_projections_to_join Variable_in_source_env.Map.empty
+                  Some (Index.Map.add index projection joined_projections))
+                projections_to_join)
+          projections acc)
+      projections_to_join Variable_in_source_env.Map.empty
   in
   let all_indices = Joined_envs.keys t.joined_envs in
   Variable_in_source_env.Map.fold
-    (fun var joined_projections symbol_projections ->
+    (fun var joined_projections projections ->
       if not (Index.Set.subset all_indices (Index.Map.keys joined_projections))
-      then symbol_projections
+      then projections
       else
         match Index.Map.choose joined_projections with
         | _, unique_projection
           when Index.Map.for_all
                  (fun _ projection ->
-                   Symbol_projection.equal projection unique_projection)
+                   equal_projection projection unique_projection)
                  joined_projections ->
           Variable_in_target_env.Map.add
             (Variable_in_target_env.from_source_env var)
-            unique_projection symbol_projections
+            unique_projection projections
         | _ | (exception Not_found) ->
           (* This can only happen if:
 
@@ -1725,8 +1724,14 @@ let n_way_join_symbol_projections t symbol_projections_to_join =
 
              We don't expect either of these to happen, but still return
              [symbol_projections] in this case as it is harmless. *)
-          symbol_projections)
+          projections)
     joined_projections Variable_in_target_env.Map.empty
+
+let n_way_join_symbol_projections t symbol_projections_to_join =
+  n_way_join_projections t Symbol_projection.equal symbol_projections_to_join
+
+let n_way_join_param_projections t param_projections_to_join =
+  n_way_join_projections t Param_projection.equal param_projections_to_join
 
 let cut_for_join typing_env ~cut_after =
   let level = TE.cut typing_env ~cut_after in
@@ -1739,7 +1744,10 @@ let cut_for_join typing_env ~cut_after =
   let symbol_projections =
     Variable_in_one_joined_env.create_map (TEL.symbol_projections level)
   in
-  incremental_equations, symbol_projections
+  let param_projection =
+    Variable_in_one_joined_env.create_map (TEL.param_projections level)
+  in
+  incremental_equations, symbol_projections, param_projection
 
 let move_inverse_relation ~from ~to_ inverse_relations =
   match Variable.Map.find from inverse_relations with
@@ -1924,7 +1932,7 @@ let define_or_eliminate_variables_and_add_equations ~meet_expanded_head env
 
 let cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
     source_env source_tenv joined_envs equations_to_join
-    symbol_projections_to_join =
+    symbol_projections_to_join param_projections_to_join =
   try
     let empty_bindings =
       Bindings_in_target_env.from_source_env (Source_env.create source_tenv)
@@ -1986,6 +1994,15 @@ let cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
         (n_way_join_symbol_projections env symbol_projections_to_join)
         target_env
     in
+    let target_env =
+      Variable_in_target_env.Map.fold
+        (fun var param_projection target_env ->
+          ME.add_param_projection target_env
+            (Name.var (var :> Variable.t))
+            param_projection)
+        (n_way_join_param_projections env param_projections_to_join)
+        target_env
+    in
     target_env, definitions
   with Misc.Fatal_error ->
     let bt = Printexc.get_raw_backtrace () in
@@ -1997,7 +2014,7 @@ let cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
 
 let cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
     source_env source_tenv joined_envs equations_to_join
-    symbol_projections_to_join =
+    symbol_projections_to_join param_projections_to_join =
   (* If there is nothing to join, all input environments are bottom and we
      should not do a join -- in fact, [fold_incremental_join] would raise an
      exception ("cannot join an empty list").
@@ -2009,7 +2026,7 @@ let cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
   else
     cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
       source_env source_tenv joined_envs equations_to_join
-      symbol_projections_to_join
+      symbol_projections_to_join param_projections_to_join
 
 (* Join analysis *)
 
@@ -2153,63 +2170,79 @@ end
 
 let cut_and_n_way_join ~n_way_join_type ~meet_expanded_head ~cut_after
     source_env source_tenv joined_envs =
-  let joined_envs, equations_to_join, symbol_projections_to_join =
+  let ( joined_envs,
+        equations_to_join,
+        symbol_projections_to_join,
+        param_projections_to_join ) =
     Index.fold_list
       (fun index typing_env
-           ((joined_envs, equations_to_join, symbol_projections_to_join) as acc)
-         ->
+           (( joined_envs,
+              equations_to_join,
+              symbol_projections_to_join,
+              param_projections_to_join ) as acc) ->
         (* Skip bottom environments -- we should have detected the impossibility
            and replaced them with an invalid earlier, but if we did not, they
            won't bring anything but subtleties to the join. *)
         if TE.is_bottom typing_env
         then acc
         else
-          let equations, symbol_projections =
+          let equations, symbol_projections, param_projections =
             cut_for_join typing_env ~cut_after
           in
           ( Index.Map.add index typing_env joined_envs,
             Index.Map.add index (typing_env, equations) equations_to_join,
-            Index.Map.add index symbol_projections symbol_projections_to_join ))
+            Index.Map.add index symbol_projections symbol_projections_to_join,
+            Index.Map.add index param_projections param_projections_to_join ))
       joined_envs
-      (Index.Map.empty, Index.Map.empty, Index.Map.empty)
+      (Index.Map.empty, Index.Map.empty, Index.Map.empty, Index.Map.empty)
   in
   let target_env, _ =
     cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
       source_env source_tenv joined_envs equations_to_join
-      symbol_projections_to_join
+      symbol_projections_to_join param_projections_to_join
   in
   target_env
 
 let cut_and_n_way_join_with_analysis ~n_way_join_type ~meet_expanded_head
     ~cut_after ~params source_tenv joined_envs =
-  let external_ids, joined_envs, equations_to_join, symbol_projections_to_join =
+  let ( external_ids,
+        joined_envs,
+        equations_to_join,
+        symbol_projections_to_join,
+        param_projections_to_join ) =
     Index.fold_list
       (fun index (external_id, typing_env)
            (( external_ids,
               joined_envs,
               equations_to_join,
-              symbol_projections_to_join ) as acc) ->
+              symbol_projections_to_join,
+              param_projections_to_join ) as acc) ->
         (* Skip bottom environments -- we should have detected the impossibility
            and replaced them with an invalid earlier, but if we did not, they
            won't bring anything but subtleties to the join. *)
         if TE.is_bottom typing_env
         then acc
         else
-          let equations, symbol_projections =
+          let equations, symbol_projections, param_projections =
             cut_for_join typing_env ~cut_after
           in
           ( Index.Map.add index external_id external_ids,
             Index.Map.add index typing_env joined_envs,
             Index.Map.add index (typing_env, equations) equations_to_join,
-            Index.Map.add index symbol_projections symbol_projections_to_join ))
+            Index.Map.add index symbol_projections symbol_projections_to_join,
+            Index.Map.add index param_projections param_projections_to_join ))
       joined_envs
-      (Index.Map.empty, Index.Map.empty, Index.Map.empty, Index.Map.empty)
+      ( Index.Map.empty,
+        Index.Map.empty,
+        Index.Map.empty,
+        Index.Map.empty,
+        Index.Map.empty )
   in
   let source_env = ME.create source_tenv in
   let target_env, bindings =
     cut_and_n_way_join0 ~n_way_join_type ~meet_expanded_head ~cut_after
       source_env source_tenv joined_envs equations_to_join
-      symbol_projections_to_join
+      symbol_projections_to_join param_projections_to_join
   in
   let target_env = ME.final_typing_env ~meet_expanded_head target_env in
   let join_analysis =

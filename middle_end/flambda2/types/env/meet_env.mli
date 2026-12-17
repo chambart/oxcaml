@@ -113,6 +113,8 @@ val add_definition : t -> Bound_name.t -> Flambda_kind.t -> t
 
 val add_symbol_projection : t -> Variable.t -> Symbol_projection.t -> t
 
+val add_param_projection : t -> Name.t -> Param_projection.t -> t
+
 (** Return the current typing env at this stage of the meet, while there may
     still be pending equations.
 

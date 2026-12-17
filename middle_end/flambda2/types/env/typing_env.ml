@@ -104,19 +104,6 @@ end = struct
   let bump_scope t = { t with scope = Scope.next t.scope }
 end
 
-type name_info = { param_projection : Param_projection.t } [@@unboxed]
-
-let update_name_info ~new_name_info prev_name_info =
-  match prev_name_info with
-  | None -> Some new_name_info
-  | Some { param_projection = _ } ->
-    (* param projection can't represent unions of projections, and neither the
-       new one or the old one is expected to be more precise.
-
-       This function is here mostly to force extensions of name_info to take
-       this into account. *)
-    Some new_name_info
-
 type t =
   { machine_width : Target_system.Machine_width.t;
     resolver : Compilation_unit.t -> serializable option;
@@ -130,10 +117,7 @@ type t =
     next_binding_time : Binding_time.t;
     min_binding_time : Binding_time.t;
         (* Earlier variables have mode In_types *)
-    is_bottom : bool;
-    name_info : name_info Name.Map.t
-        (* [name_info] should contain entries only for true canonical elements
-           (ignoring name mode) *)
+    is_bottom : bool
   }
 
 and serializable =
@@ -161,7 +145,7 @@ let [@ocamlformat "disable"] print ppf
       ({ resolver = _; binding_time_resolver = _;
          prev_levels; current_level; next_binding_time = _;
          typing_acc; defined_symbols; min_binding_time;
-         is_bottom; machine_width = _; name_info
+         is_bottom; machine_width = _
        } as t) =
   if is_empty t then
     Format.pp_print_string ppf "Empty"
@@ -175,20 +159,12 @@ let [@ocamlformat "disable"] print ppf
       List.filter (fun level -> not (One_level.is_empty level))
         levels
     in
-    let pp_name_info ppf =
-      if not (Name.Map.is_empty name_info) then
-        Format.fprintf ppf "@ @[<hov 1>(name_info@ %a)@]"
-          (Name.Map.print (fun ppf { param_projection } ->
-               Param_projection.print ppf param_projection))
-          name_info
-    in
     Format.fprintf ppf
       "@[<hov 1>(\
          @[<hov 1>(defined_symbols@ %a)@]@ \
          @[<hov 1>(code_age_relation@ %a)@]@ \
          @[<hov 1>(levels@ %a)@]@ \
          @[<hov 1>(aliases@ %a)@]\
-         %t\
        )@]"
       Symbol.Set.print defined_symbols
       Code_age_relation.print (TA.code_age_relation typing_acc)
@@ -196,7 +172,6 @@ let [@ocamlformat "disable"] print ppf
          (One_level.print ~min_binding_time))
       levels
       Aliases.print (aliases t)
-      pp_name_info
 
 let [@ocamlformat "disable"] print_serializable ppf
     { defined_symbols_without_equations; code_age_relation; names_to_types } =
@@ -382,27 +357,8 @@ let create ~machine_width ~resolver =
     typing_acc = TA.empty;
     defined_symbols = Symbol.Set.empty;
     min_binding_time = Binding_time.earliest_var;
-    is_bottom = false;
-    name_info = Name.Map.empty
+    is_bottom = false
   }
-
-let add_param_projection t name param_projection =
-  Simple.pattern_match
-    (Aliases.get_canonical_ignoring_name_mode (aliases t) name)
-    ~const:(fun _ -> t)
-    ~name:(fun canonical ~coercion:_ ->
-      { t with
-        name_info = Name.Map.add canonical { param_projection } t.name_info
-      })
-
-let is_param_projection t name =
-  Simple.pattern_match
-    (Aliases.get_canonical_ignoring_name_mode (aliases t) name)
-    ~const:(fun _ -> None)
-    ~name:(fun canonical ~coercion:_ ->
-      Option.map
-        (fun (x : name_info) -> x.param_projection)
-        (Name.Map.find_opt canonical t.name_info))
 
 let machine_width t = t.machine_width
 
@@ -756,6 +712,68 @@ let add_symbol_projection t var proj =
 let find_symbol_projection t var =
   Cached_level.find_symbol_projection (cached t) var
 
+let add_param_projection_var t var proj =
+  let level =
+    TEL.add_param_projection (One_level.level t.current_level) var proj
+  in
+  let current_level =
+    One_level.create (current_scope t) level
+      ~just_after_level:(Cached_level.add_param_projection (cached t) var proj)
+  in
+  with_current_level t ~current_level
+
+let add_param_projection t name proj =
+  Simple.pattern_match
+    (Aliases.get_canonical_ignoring_name_mode (aliases t) name)
+    ~const:(fun _ -> t)
+    ~name:(fun canonical ~coercion:_ ->
+      Name.pattern_match canonical
+        ~symbol:(fun _ -> t)
+        ~var:(fun var -> add_param_projection_var t var proj))
+
+let find_param_projection t name =
+  Name.pattern_match name
+    ~symbol:(fun _ -> None)
+    ~var:(fun var -> Cached_level.find_param_projection (cached t) var)
+
+(* [demoted_name] is no longer canonical: move its projection (if any) to
+   [canonical_element], so that projections are only kept on canonical names. *)
+let move_param_projection t ~demoted_name ~canonical_element =
+  Name.pattern_match demoted_name
+    ~symbol:(fun _ -> t)
+    ~var:(fun demoted_var ->
+      match Cached_level.find_param_projection (cached t) demoted_var with
+      | None -> t
+      | Some demoted_proj ->
+        let t =
+          let current_level =
+            One_level.create (current_scope t)
+              (One_level.level t.current_level)
+              ~just_after_level:
+                (Cached_level.remove_param_projection (cached t) demoted_var)
+          in
+          with_current_level t ~current_level
+        in
+        Simple.pattern_match canonical_element
+          ~const:(fun _ -> t)
+          ~name:(fun canonical ~coercion:_ ->
+            Name.pattern_match canonical
+              ~symbol:(fun _ -> t)
+              ~var:(fun var ->
+                let proj =
+                  match find_param_projection t canonical with
+                  | None -> demoted_proj
+                  | Some canonical_proj ->
+                    Param_projection.union canonical_proj demoted_proj
+                in
+                add_param_projection_var t var proj)))
+
+let is_param_projection t name =
+  Simple.pattern_match
+    (Aliases.get_canonical_ignoring_name_mode (aliases t) name)
+    ~const:(fun _ -> None)
+    ~name:(fun canonical ~coercion:_ -> find_param_projection t canonical)
+
 let add_definition t (name : Bound_name.t) kind =
   let name_mode = Bound_name.name_mode name in
   Name.pattern_match (Bound_name.name name)
@@ -936,20 +954,9 @@ let add_alias t ~canonical_element1 ~canonical_element2 :
        equation. *)
     Unknown
   | Ok { canonical_element; demoted_name; t = aliases } ->
-    let name_info =
-      match Name.Map.find_opt demoted_name t.name_info with
-      | None -> t.name_info
-      | Some prev_info ->
-        let name_info = Name.Map.remove demoted_name t.name_info in
-        Simple.pattern_match canonical_element
-          ~name:(fun canonical ~coercion:_ ->
-            Name.Map.update canonical
-              (update_name_info ~new_name_info:prev_info)
-              name_info)
-          ~const:(fun _ -> name_info)
-    in
     let t = with_aliases t ~aliases in
-    Ok { canonical_element; demoted_name; t = { t with name_info } }
+    let t = move_param_projection t ~demoted_name ~canonical_element in
+    Ok { canonical_element; demoted_name; t }
 
 let add_definitions_of_params t ~params =
   List.fold_left
@@ -1130,11 +1137,12 @@ let compute_joined_aliases base_env alias_candidates envs_at_uses =
     with_aliases base_env ~aliases:new_aliases
 
 let closure_env t =
-  increment_scope
-    { t with
-      min_binding_time = t.next_binding_time;
-      name_info = Name.Map.empty
-    }
+  let t = increment_scope { t with min_binding_time = t.next_binding_time } in
+  let current_level =
+    One_level.create (current_scope t) TEL.empty
+      ~just_after_level:(Cached_level.clear_param_projections (cached t))
+  in
+  with_current_level t ~current_level
 
 let rec free_names_transitive_of_type_of_name t name ~result =
   let result = Name_occurrences.add_name result name Name_mode.in_types in

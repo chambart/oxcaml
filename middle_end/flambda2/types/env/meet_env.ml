@@ -341,9 +341,15 @@ let add_env_extension_from_level t level ~meet_expanded_head =
       (TEL.equations level) t
   in
   map_typing_env t ~f:(fun t ->
+      let t =
+        Variable.Map.fold
+          (fun var proj t -> TE.add_symbol_projection t var proj)
+          (TEL.symbol_projections level)
+          t
+      in
       Variable.Map.fold
-        (fun var proj t -> TE.add_symbol_projection t var proj)
-        (TEL.symbol_projections level)
+        (fun var proj t -> TE.add_param_projection t (Name.var var) proj)
+        (TEL.param_projections level)
         t)
 
 let add_equation_strict t name ty ~meet_expanded_head : _ Or_bottom.t =
@@ -418,6 +424,10 @@ let add_definition env bound_name kind =
 let add_symbol_projection env var symbol_projection =
   map_typing_env env ~f:(fun env ->
       TE.add_symbol_projection env var symbol_projection)
+
+let add_param_projection env var param_projection =
+  map_typing_env env ~f:(fun env ->
+      TE.add_param_projection env var param_projection)
 
 let add_variable_definition env var kind name_mode =
   map_typing_env env ~f:(fun env ->

@@ -29,6 +29,7 @@ val create :
   binding_times:Variable.Set.t Binding_time.Map.t ->
   equations:Type_grammar.t Name.Map.t ->
   symbol_projections:Symbol_projection.t Variable.Map.t ->
+  param_projections:Param_projection.t Variable.Map.t ->
   t
 
 val defined_variables : t -> Variable.Set.t
@@ -42,6 +43,12 @@ val equations : t -> Type_grammar.t Name.Map.t
 val symbol_projections : t -> Symbol_projection.t Variable.Map.t
 
 val add_symbol_projection : t -> Variable.t -> Symbol_projection.t -> t
+
+(** The variables in the result were canonical when the projection was added,
+    but may not be anymore: see the invariant in [Cached_level]. *)
+val param_projections : t -> Param_projection.t Variable.Map.t
+
+val add_param_projection : t -> Variable.t -> Param_projection.t -> t
 
 val add_definition : t -> Variable.t -> Flambda_kind.t -> Binding_time.t -> t
 
