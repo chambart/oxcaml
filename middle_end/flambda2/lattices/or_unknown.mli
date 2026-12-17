@@ -26,6 +26,8 @@ val compare : ('a -> 'a -> int) -> 'a t -> 'a t -> int
 
 val equal : ('a -> 'a -> bool) -> 'a t -> 'a t -> bool
 
+val hash : ('a -> int) -> 'a t -> int
+
 val bind : 'a t -> f:('a -> 'b t) -> 'b t
 
 val map : 'a t -> f:('a -> 'b) -> 'b t

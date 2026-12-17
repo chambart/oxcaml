@@ -42,6 +42,11 @@ let equal equal_contents t1 t2 =
   | Known contents1, Known contents2 -> equal_contents contents1 contents2
   | Unknown, Known _ | Known _, Unknown -> false
 
+let hash hash_contents t =
+  match t with
+  | Unknown -> Hashtbl.hash 0
+  | Known i -> Hashtbl.hash (1, hash_contents i)
+
 let bind t ~f = match t with Known contents -> f contents | Unknown -> Unknown
 
 let map t ~f =
@@ -81,10 +86,7 @@ module Lift (I : Container_types.S) = struct
 
     let equal t1 t2 = equal I.equal t1 t2
 
-    let hash t =
-      match t with
-      | Unknown -> Hashtbl.hash 0
-      | Known i -> Hashtbl.hash (1, I.hash i)
+    let hash t = hash I.hash t
   end)
 end
 

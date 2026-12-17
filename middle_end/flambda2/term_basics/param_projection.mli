@@ -41,7 +41,8 @@ type projection_key =
   | Untag
   | Is_int
   | Block_load of
-      { field : Target_ocaml_int.t;
+      { tag : Tag.t Or_unknown.t;
+        field : Target_ocaml_int.t;
         kind : Flambda_kind.t
       }
 
@@ -70,7 +71,7 @@ val untag : t -> t
 
 val is_int : t -> t
 
-val block_load : Target_ocaml_int.t -> Flambda_kind.t -> t -> t
+val block_load : Tag.t Or_unknown.t -> Target_ocaml_int.t -> Flambda_kind.t -> t -> t
 
 val equal : t -> t -> bool
 

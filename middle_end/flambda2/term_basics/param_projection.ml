@@ -35,7 +35,10 @@ type projection_key =
   | Untag
   | Is_int
   | Block_load of
-      { field : Target_ocaml_int.t;
+      { tag : Tag.t Or_unknown.t;
+        (* CR pchambart: Maybe this should be a Block_access_kind, but there is
+           a dependency problem *)
+        field : Target_ocaml_int.t;
         kind : Flambda_kind.t
       }
 
@@ -58,8 +61,10 @@ let untag p = { p with projection = Projection (Untag, p.projection) }
 
 let is_int p = { p with projection = Projection (Is_int, p.projection) }
 
-let block_load field kind p =
-  { p with projection = Projection (Block_load { field; kind }, p.projection) }
+let block_load tag field kind p =
+  { p with
+    projection = Projection (Block_load { tag; field; kind }, p.projection)
+  }
 
 let compare_source s1 s2 =
   match s1, s2 with
@@ -77,10 +82,13 @@ module Key = struct
       | Get_tag, Get_tag -> 0
       | Untag, Untag -> 0
       | Is_int, Is_int -> 0
-      | ( Block_load { field = f1; kind = k1 },
-          Block_load { field = f2; kind = k2 } ) -> (
-        match Target_ocaml_int.compare f1 f2 with
-        | 0 -> Flambda_kind.compare k1 k2
+      | ( Block_load { field = f1; tag = t1; kind = k1 },
+          Block_load { field = f2; tag = t2; kind = k2 } ) -> (
+        match Or_unknown.compare Tag.compare t1 t2 with
+        | 0 -> (
+          match Target_ocaml_int.compare f1 f2 with
+          | 0 -> Flambda_kind.compare k1 k2
+          | c -> c)
         | c -> c)
       | Get_tag, _ -> -1
       | _, Get_tag -> 1
@@ -95,15 +103,16 @@ module Key = struct
       | Get_tag -> Hashtbl.hash 0
       | Untag -> Hashtbl.hash 1
       | Is_int -> Hashtbl.hash 2
-      | Block_load { field; kind } ->
-        Hashtbl.hash (0, (Target_ocaml_int.hash field, Flambda_kind.hash kind))
+      | Block_load { field; tag; kind } ->
+        Hashtbl.hash (0, (Target_ocaml_int.hash field, Or_unknown.hash Tag.hash tag, Flambda_kind.hash kind))
 
     let[@ocamlformat "disable"] print ppf = function
       | Get_tag -> Format.fprintf ppf "Get_tag"
       | Untag -> Format.fprintf ppf "Untag"
       | Is_int -> Format.fprintf ppf "Is_int"
-      | Block_load { field; kind } ->
-          Format.fprintf ppf "(Block_load %a %a)"
+      | Block_load { field; tag; kind } ->
+          Format.fprintf ppf "(Block_load %a %a %a)"
+            (Or_unknown.print Tag.print) tag
             Target_ocaml_int.print field
             Flambda_kind.print kind
   end
